@@ -1,0 +1,36 @@
+# ── 个人内容（求职、规划、未完成的项目设想）：不公开 ──
+internship/
+PLAN.md
+project-libero-vla/
+
+# ── Python 环境 ──
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# ── Genesis / Quadrants 运行时 ──
+.qd_cache/
+.gs_cache/
+.tmp/
+.wheels/
+sandbox/genesis-world/
+
+# ── 训练产物（体积大；只提交报告与渲染图） ──
+logs/
+*.pt
+*.pth
+*.ckpt
+events.out.tfevents.*
+
+# ── 运行日志与临时输出 ──
+sandbox/_*.log
+sandbox/_*.out
+sandbox/_*.err
+*.log
+
+# ── 编辑器 / 系统 ──
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
