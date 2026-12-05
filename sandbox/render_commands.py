@@ -124,6 +124,38 @@ def main() -> int:
 
     cam.stop_recording()
 
+    # 给整段视频加指令标签，便于直接放进 README
+    labeled = out_dir / f"cmd_{tag}_labeled.mp4"
+    cap = cv2.VideoCapture(str(video))
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    fps = cap.get(cv2.CAP_PROP_FPS) or args.fps
+    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    vw = cv2.VideoWriter(str(labeled), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    idx = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        seg = min(idx // args.steps_per_seg, len(SEGMENTS) - 1)
+        label, tgt, m = stats[seg][0], stats[seg][1], stats[seg][2]
+        cv2.rectangle(frame, (0, 0), (w, 54), (0, 0, 0), -1)
+        cv2.putText(frame, label, (12, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+        cv2.putText(
+            frame,
+            "actual %+.2f/%+.2f/%+.2f" % (m[0], m[1], m[2]),
+            (12, 44),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            (120, 255, 120),
+            1,
+        )
+        vw.write(frame)
+        idx += 1
+    cap.release()
+    vw.release()
+    print(f"带标签视频 -> {labeled.name}")
+
     # 抽每段的关键帧，拼成对比图
     cap = cv2.VideoCapture(str(video))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))

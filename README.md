@@ -1,14 +1,14 @@
 # Genesis World · Unitree Go2 强化学习训练复现与实验
 
 在单张 8GB 消费级显卡（Windows）上用 [Genesis World](https://github.com/Genesis-Embodied-AI/genesis-world)
-从零训练 Unitree Go2 四足行走策略，并完成 4 组共 13 次实验。
+从零训练 Unitree Go2，先复现官方行走策略，再改造成**速度跟踪**任务并完成完整消融。
 
-**单次训练 2–3 分钟收敛、零摔倒、速度跟踪误差 1–4%。**
+**六条速度指令（直走 / 快走 / 后退 / 横移 / 转向 / 斜走）平均跟踪误差 0.039，零摔倒。**
 
-![Go2 行走](sandbox/renders/go2_walk.gif)
+![Go2 五种动作](sandbox/renders/aw08_commands.gif)
 
-> 上图为训练好的策略在 Genesis World 中的实际行走（离屏相机渲染，
-> 由 [sandbox/render_go2.py](sandbox/render_go2.py) 生成）。
+> 速度跟踪策略：直走 0.5 → 快走 1.2 → 后退 0.6 → 横移 0.3 → 转向 0.8 rad/s，每段 3 秒。
+> 左上角是该段的指令与实测速度（单位 m/s，转向为 rad/s）。
 
 ---
 
@@ -16,12 +16,14 @@
 
 | 指标 | 数值 |
 |---|---|
-| 训练收敛 | 2048 环境 × 300 轮，约 2.8 分钟；末 20 轮 reward 变异系数 0.1% |
-| 走路表现 | 10 秒零摔倒，平均速度 0.541 m/s（目标 0.5），位移 5.25 m |
-| 姿态稳定 | 最大横滚 / 俯仰 2.3° / 4.3°（摔倒阈值 10°，余量 2 倍） |
-| 训练吞吐 | 5.4 万 → 20.8 万 steps/s（512 → 4096 环境） |
-| 显存 | 4096 并行环境未 OOM |
-| 累计消耗 | 13 次训练、约 31 分钟 GPU、约 1.2 亿仿真步 |
+| 速度跟踪 | 6 条指令平均误差 **0.039 ± 0.003**（3 个种子） |
+| 转向 | **0.78 rad/s**（目标 0.8，达成 97.5%） |
+| 后退 | −0.58 m/s（达成 97%），5 秒退 2.92 米，航向漂移仅 0.1° |
+| 零指令 | 精确静止（+0.001 m/s） |
+| 指令突变 | 5/5 稳定，平均 **0.50 秒**；过渡期峰值姿态 5–6°（摔倒阈值 10°） |
+| 空间边界 | 6 条边界/组合指令达成率 80–94%，零摔倒 |
+| 训练成本 | 2048 环境 × 800 轮，约 **5.6 分钟**；4096 并行环境未 OOM |
+| 累计 | 23 次训练、约 80 分钟 GPU 时间 |
 
 ---
 
@@ -44,18 +46,21 @@ python -m venv --without-pip --system-site-packages .venv
 python -m pip --python .venv\Scripts\python.exe install genesis-world "rsl-rl-lib>=5.0.0" imgui-bundle
 git clone --depth 1 https://github.com/Genesis-Embodied-AI/genesis-world.git sandbox/genesis-world
 
-# 2. 训练
+# 2. 训练速度跟踪策略（最优配置：转向奖励权重 0.8）
 $py = ".\.venv\Scripts\python.exe"
-& $py sandbox\run.py train -b 2048 --max-iterations 300 -e it300
+& $py sandbox\train_ang_weight.py --w-ang 0.8 -b 2048 --max-iterations 800 -e aw08-seed1
 
-# 3. 量化评测（无头）
-& $py sandbox\eval_headless.py -e it300 --ckpt 299 --steps 500
+# 3. 逐指令评测（每条重复 3 次给方差）
+& $py sandbox\eval_commands.py -e aw08-seed1 --ckpt 799 --repeat 3
 
-# 4. 渲染成视频（离屏相机，不开窗口）
-& $py sandbox\render_go2.py -e it300 --ckpt 299 --steps 400
+# 4. 指令突变测试（遥控工况）
+& $py sandbox\eval_switch.py -e aw08-seed1 --ckpt 799
 
-# 5. 可视化窗口（需要桌面）
-& $py sandbox\run.py eval -e it300 --ckpt 299
+# 5. 渲染五动作演示（离屏相机，不开窗口）
+& $py sandbox\render_commands.py -e aw08-seed1 --ckpt 799 --tag aw08
+
+# 6. 可视化窗口（需要桌面）
+& $py sandbox\run.py eval -e aw08-seed1 --ckpt 799
 ```
 
 ---
@@ -64,29 +69,37 @@ $py = ".\.venv\Scripts\python.exe"
 
 | 报告 | 内容 |
 |---|---|
-| [阶段总结](sandbox/experiments/2026-12-03-go2-summary.md) | 全部实验的汇总、5 条主要发现、推荐配置、局限 |
-| [基线训练](sandbox/experiments/2026-12-03-go2-baseline-2048.md) | 完整训练曲线与量化评测 |
-| [并行度 scaling](sandbox/experiments/2026-12-03-go2-scaling.md) | 512/1024/2048/4096 环境的吞吐与收敛对比 |
+| [阶段总结（第 1 层）](sandbox/experiments/2026-12-03-go2-summary.md) | 环境搭建、基线复现、并行度 scaling、种子与轮数的汇总 |
+| [基线训练](sandbox/experiments/2026-12-03-go2-baseline-2048.md) | 固定速度任务的完整训练曲线与量化评测 |
+| [并行度 scaling](sandbox/experiments/2026-12-03-go2-scaling.md) | 512/1024/2048/4096 环境的吞吐、收敛、样本效率对比 |
 | [种子与轮数](sandbox/experiments/2026-12-03-go2-layer1.md) | 种子方差、训练轮数预算、奖励与行为质量的关系 |
+| **[第 2 层：速度跟踪](sandbox/experiments/2026-12-05-go2-layer2.md)** | 任务改造、两个假设检验、权重扫描、鲁棒性收尾（12 节） |
 
 ---
 
-## 五条主要发现
+## 主要发现
 
 1. **单卡上加环境数换不到更短的训练时间。** 4096 环境吞吐是 512 的 3.89 倍，但达到同等质量的
-   墙钟时间都在 100 秒量级——两份效应互相抵消。批量影响的是显存和最终质量上限，不是速度。
+   墙钟时间都在 100 秒量级——两个效应互相抵消。批量影响的是显存和最终质量上限，不是速度。
 
-2. **批越小，样本效率越高。** 达到同一质量阈值需要 1.46 M（512 环境）到 7.57 M（4096）样本，差 5.2 倍。
+2. **训练奖励不能代表行为质量。** 训练 300 轮比 101 轮的总奖励高 47%，但训练奖励里的
+   `tracking_lin_vel` 反而从 0.820 掉到 0.618——而独立评测显示速度误差从 0.041 降到 0.019 m/s。
+   奖励量级随任务变简单而升高，**跨任务比较毫无意义**。
 
-3. **没有多种子的对照结论默认不可信。** 3 个种子下速度跟踪奖励的标准差 0.079、极差 0.175，
-   足以吞掉任何更小的配置差异。本文档早期"4096 比 2048 好"的判断因此被推翻。
+3. **训练分布外的指令不会被"做差"，而是被映射成最近的已知行为。** 固定速度策略被要求后退时，
+   实测是 **+0.10 m/s——朝反方向走**；被要求横移时，它走成了前进；被要求"站住"时，
+   它以 0.33 m/s 继续走。四种指令、四种错误，同一个机制。
 
-4. **训练奖励不能代表行为质量。** 训练 300 轮比 101 轮的总奖励高 47%，但训练奖励里的
-   `tracking_lin_vel` 反而从 0.820 掉到 0.618——而独立评测显示速度误差从 0.041 降到 0.019 m/s，
-   实际表现**好了一倍**。原因是该奖励惩罚瞬时平方误差，而非均值偏差。
+4. **能力瓶颈由奖励权重的相对比例决定，而非物理参数。** 提高 `action_scale` 想改善转向，
+   结果转向从 0.58 掉到 0.32 rad/s（否决）；把 `tracking_ang_vel` 权重从 0.2 提到 0.8，
+   转向升到 0.78 rad/s，且整体误差同时改善。
 
-5. **放宽姿态正则项能把速度误差减半，但训练更抖。** `similar_to_default` 从 -0.1 调到 -0.02，
-   速度误差 0.012 → 0.006 m/s（n=3），但训练曲线的变异系数从 2.6% 涨到 14.1%。
+5. **两点定曲线几乎总是错的。** 只测权重 0.2 和 0.5 得出"转向变好必然牺牲平移"；
+   补测 0.8 后发现它在所有指令上更好。这个错误在项目里犯了三次。
+
+6. **没有多个种子的对照结论默认不可信，而且要先开确定性算法。**
+   同一 seed 跑两次曾相差 10%；开启 `use_deterministic_algorithms=True` 后两次训练逐位一致，
+   且无速度代价。
 
 ---
 
@@ -97,12 +110,18 @@ sandbox/
 ├── run.py                     训练 / 评测 / 后空翻的统一入口
 ├── gs_patch.py                Windows 兼容补丁（缓存路径 + 退出噪音）
 ├── eval_headless.py           无头量化评测：均速、误差、姿态角
+├── eval_commands.py           逐指令评测（--repeat 给方差，--boundary 测边界）
+├── eval_switch.py             指令突变测试（遥控工况）
 ├── render_go2.py              离屏相机渲染：mp4 + 关键帧
-├── train_reward_variant.py    奖励权重重调（不改上游仓库）
+├── render_commands.py         脚本化五种动作演示 + 带标签视频 + 拼图
+├── train_velocity_tracking.py 任务改造：固定速度 → 速度跟踪
+├── train_ang_weight.py        奖励权重重调（最终配置 w=0.8）
+├── train_action_scale.py      动作幅度对照实验
+├── train_deterministic.py     确定性模式复现性测试
 ├── summarize_scaling.py       多实验指标汇总
 ├── summarize_layer1.py        种子 / 轮数 / 样本效率汇总
-├── experiments/               4 份实验报告
-└── renders/                   训练结果的渲染视频与关键帧
+├── experiments/               5 份实验报告
+└── renders/                   渲染结果：视频、GIF、对比图
 notes/
 ├── genesis-windows-setup.md   Windows 安装踩坑记录（5 个坑）
 └── genesis-quickstart.md      引擎心智模型：五步 API、PD 控制、并行环境
@@ -112,20 +131,20 @@ notes/
 
 ## 已知局限
 
-- 只有 3 个种子，给不出可靠置信区间
-- 评测是单次 10 秒 rollout，评测本身的方差未估计
-- 墙钟时间含约 60 秒的 kernel 编译
-- 只测了固定速度直走一个任务
+- 早期实验多为单种子；`w=0.8` 这个最终配置有 3 个种子确认，但权重扫描的其它点仍是单种子
+- 训练未完全收敛（800 轮时每 100 轮仍 +0.6）
+- 评测噪声的标准差为 0.002–0.012，小于 0.02 的差异不可信
+- 只测了平地、无地形、无域随机化——离 sim2real 还有距离
 - 笔记本显卡存在热降频
 
-完整清单见[阶段总结](sandbox/experiments/2026-12-03-go2-summary.md)第六节。
+完整清单见[第 2 层报告](sandbox/experiments/2026-12-05-go2-layer2.md)的"局限"一节。
 
 ---
 
 ## 说明
 
-这是一次**复现 + 消融**，不是 SOTA。所有实验基于官方 `examples/locomotion` 的默认配置，
-改进幅度是 1–2% 量级。价值在于过程：环境搭建、实验设计、以及**两次推翻自己的结论**。
+这不是 SOTA。任务、网络、超参都基于官方 `examples/locomotion`，改动只在奖励权重与命令范围。
+价值在于过程：**两个假设（一个被否决、一个被确认）、三次推翻自己的结论、以及每次推翻都留有记录。**
 
 ## 许可
 
