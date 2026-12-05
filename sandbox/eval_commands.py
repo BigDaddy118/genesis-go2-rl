@@ -38,13 +38,27 @@ COMMANDS = [
     ("斜走 (0.7,0.3)", 0.7, 0.3, 0.0),
 ]
 
+# 训练分布的边界与组合，用 --boundary 启用
+BOUNDARY = [
+    ("极限快走 1.5", 1.5, 0.0, 0.0),
+    ("极限后退 -1.0", -1.0, 0.0, 0.0),
+    ("右横移 -0.5", 0.0, -0.5, 0.0),
+    ("极限转向 -1.0", 0.0, 0.0, -1.0),
+    ("边走边转 (1.0,+0.6)", 1.0, 0.0, 0.6),
+    ("斜走+转 (0.5,0.3,-0.5)", 0.5, 0.3, -0.5),
+]
+
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("-e", "--exp-name", default="vt-seed1")
     parser.add_argument("--ckpt", type=int, default=299)
     parser.add_argument("--steps", type=int, default=150, help="150 步 = 3 秒，短于 4 秒重采样周期")
+    parser.add_argument("--repeat", type=int, default=1, help="每条指令重复次数，用于估计评测方差")
+    parser.add_argument("--boundary", action="store_true", help="额外测试训练分布的边界与组合指令")
     args = parser.parse_args()
+
+    commands = list(COMMANDS) + (BOUNDARY if args.boundary else [])
 
     log_dir = REPO / "logs" / args.exp_name
     with open(log_dir / "cfgs.pkl", "rb") as f:
@@ -64,35 +78,58 @@ def main() -> int:
     runner.load(str(log_dir / f"model_{args.ckpt}.pt"))
     policy = runner.get_inference_policy(device=gs.device)
 
-    print(f"策略: {args.exp_name} ckpt={args.ckpt}   每条指令 {args.steps} 步 ({args.steps*env.dt:.1f} 秒)\n")
-    print(f"{'指令':16s} {'目标 vx/vy/wz':>20s} {'实测 vx/vy/wz':>22s} {'误差(范数)':>10s}  {'姿态最大角':>10s}")
+    print(f"策略: {args.exp_name} ckpt={args.ckpt}   每条指令 {args.steps} 步 ({args.steps*env.dt:.1f} 秒)")
+    print(f"重复次数: {args.repeat}" + ("   含边界/组合指令" if args.boundary else "") + "\n")
+
+    if args.repeat > 1:
+        print(f"{'指令':18s} {'目标 vx/vy/wz':>18s} {'误差 均值±标准差':>18s} {'极差':>7s} {'实测(vx/vy/wz)':>20s}")
+    else:
+        print(f"{'指令':16s} {'目标 vx/vy/wz':>20s} {'实测 vx/vy/wz':>22s} {'误差(范数)':>10s}  {'姿态最大角':>10s}")
 
     rows = []
-    for name, vx, vy, wz in COMMANDS:
-        obs = env.reset()
-        env.commands[0, 0] = vx
-        env.commands[0, 1] = vy
-        env.commands[0, 2] = wz
+    for name, vx, vy, wz in commands:
+        errs, mvs, rolls_all, min_n = [], [], [], args.steps
+        for _rep in range(args.repeat):
+            obs = env.reset()
+            env.commands[0, 0] = vx
+            env.commands[0, 1] = vy
+            env.commands[0, 2] = wz
 
-        vs, angs, rolls = [], [], []
-        with torch.no_grad():
-            for _ in range(args.steps):
-                obs, _, done, _ = env.step(policy(obs))
-                vs.append([float(env.base_lin_vel[0, 0]), float(env.base_lin_vel[0, 1]), float(env.base_ang_vel[0, 2])])
-                rolls.append(max(abs(float(env.base_euler[0, 0])), abs(float(env.base_euler[0, 1]))))
-                if bool(done[0]):
-                    break
+            vs, rolls = [], []
+            with torch.no_grad():
+                for _ in range(args.steps):
+                    obs, _, done, _ = env.step(policy(obs))
+                    vs.append(
+                        [float(env.base_lin_vel[0, 0]), float(env.base_lin_vel[0, 1]), float(env.base_ang_vel[0, 2])]
+                    )
+                    rolls.append(max(abs(float(env.base_euler[0, 0])), abs(float(env.base_euler[0, 1]))))
+                    if bool(done[0]):
+                        break
 
-        n = len(vs)
-        mv = [sum(v[i] for v in vs) / n for i in range(3)]
-        err = ((mv[0] - vx) ** 2 + (mv[1] - vy) ** 2 + (mv[2] - wz) ** 2) ** 0.5
-        rows.append((name, (vx, vy, wz), mv, err, max(rolls), n))
+            n = len(vs)
+            min_n = min(min_n, n)
+            mv = [sum(v[i] for v in vs) / n for i in range(3)]
+            errs.append(((mv[0] - vx) ** 2 + (mv[1] - vy) ** 2 + (mv[2] - wz) ** 2) ** 0.5)
+            mvs.append(mv)
+            rolls_all.append(max(rolls))
 
-        print(
-            f"{name:16s} {vx:+5.2f}/{vy:+5.2f}/{wz:+5.2f} "
-            f"{mv[0]:+7.2f}/{mv[1]:+6.2f}/{mv[2]:+5.2f} "
-            f"{err:10.3f}  {max(rolls):9.1f}°"
-        )
+        mean_err = sum(errs) / len(errs)
+        std_err = (sum((e - mean_err) ** 2 for e in errs) / len(errs)) ** 0.5
+        mv = [sum(m[i] for m in mvs) / len(mvs) for i in range(3)]
+        rows.append((name, (vx, vy, wz), mv, mean_err, max(rolls_all), min_n))
+
+        if args.repeat > 1:
+            print(
+                f"{name:18s} {vx:+5.2f}/{vy:+5.2f}/{wz:+5.2f} "
+                f"{mean_err:10.3f} ± {std_err:5.3f} {max(errs)-min(errs):7.3f} "
+                f"{mv[0]:+7.2f}/{mv[1]:+6.2f}/{mv[2]:+5.2f}"
+            )
+        else:
+            print(
+                f"{name:16s} {vx:+5.2f}/{vy:+5.2f}/{wz:+5.2f} "
+                f"{mv[0]:+7.2f}/{mv[1]:+6.2f}/{mv[2]:+5.2f} "
+                f"{mean_err:10.3f}  {max(rolls_all):9.1f}°"
+            )
 
     print(f"\n平均跟踪误差: {sum(r[3] for r in rows)/len(rows):.3f}")
     n_short = sum(1 for r in rows if r[5] < args.steps)
